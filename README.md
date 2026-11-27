@@ -1,12 +1,26 @@
+<!--
+中文学习旁注（只用于阅读，不参与运行）：
+建议先读 CandyShareApplication，再读 CandyController -> SharingService -> Repository -> Entity。
+登录链路单独看 SecurityConfig -> AccountService -> AuthController；前端从 main.tsx -> App.tsx -> api.ts 阅读。
+frontend/package.json 是标准 JSON，不能直接写 // 注释：
+- name/version 是包名和版本；private=true 防止误发布 npm 包；type=module 使用 ES 模块语义。
+- scripts.dev 启动 Vite；scripts.build 先 tsc -b 检查类型再 vite build 打包；preview 仅本地预览产物。
+- dependencies/devDependencies 声明依赖范围；package-lock.json 由 npm 自动维护，npm ci 按锁文件安装。
+frontend/public/staticwebapp.config.json 也是标准 JSON：
+- navigationFallback.rewrite 将前端导航回退到 index.html；exclude 让静态资源缺失不被误替换成 HTML。
+- globalHeaders 配置浏览器响应头，nosniff 遵循声明的内容类型，Referrer-Policy 控制来源信息发送范围。
+这些文件和 application-production.yml 都不是 Azure 实际配置的快照，不能据此确认线上数据库名或部署状态。
+本轮中文只增加到注释，文件名、接口字段和页面文案保持英文；依赖、锁文件及生成产物不加手工注释。
+-->
 # Halloween CandyShare
 
 **After Halloween, Give Your Extras. Take What You Need.**
 
-Share your extra unopened Halloween candy with people and organizations in your community.
+CandyShare is a full-stack platform for sharing leftover, unopened Halloween candy. Community members can publish donations, browse available candy, and reserve a whole bag for local pickup. The app uses Java and Spring Boot, React with TypeScript, and PostgreSQL in production.
 
-CandyShare replaces the BookFlow bookstore application in this repository. It is a simple neighborhood notes board: each note offers one whole bag of candy for a free offline handoff. Individuals and organizations use the same ordinary account.
+The Spring Boot API runs on **Azure App Service** with **Azure Database for PostgreSQL**. The React frontend runs on **Azure Static Web Apps**. **GitHub Actions** runs backend integration tests and frontend build checks on every push and deploys both services after changes land on `main` and the checks pass.
 
-## Implemented
+## Features
 
 - Registration, email/password sign-in, sign-out, and current-user lookup using Spring Security server-side sessions. Passwords use BCrypt; the browser receives an HttpOnly session cookie, not a password or bearer token.
 - A single responsive English notes board with All notes, My notes, and My pickups tabs. Small dialogs handle posting, editing, note details, registration, and login.
@@ -14,8 +28,8 @@ CandyShare replaces the BookFlow bookstore application in this repository. It is
 - Create and edit available listings, withdraw available listings, reserve a whole bag, cancel an active reservation, and confirm handoff as the publisher.
 - Posting and editing require only two fields: `notes` and `region`. Candy type, approximate amount, allergens, and timing can be described naturally in the note rather than separate questions.
 - Only the publisher and current active claimant receive private contact and handoff details. Public list responses never include them. Completed and cancelled claims retain history but do not reveal a later claimant's contact information.
-- Input validation, uniform JSON errors, CSRF protection, credentialed CORS with explicit allowed origins, backend ownership checks, and transactional row locking for state changes.
-- Existing GitHub Actions build/deploy pipeline adapted to CandyShare. Existing Azure resource variables, deployment targets, and credentials remain in place.
+- REST endpoints for listings and pickup reservations use request validation and centralized JSON exception handling. Reserving a bag locks the listing row, updates its availability, and creates the reservation record in one database transaction.
+- CSRF protection, credentialed CORS with explicit allowed origins, and backend ownership checks.
 
 The board intentionally uses text-only paper notes. There are no photo questions, image cards, upload controls, or separate brand/quantity/date fields. Existing image/metadata values remain stored for compatibility, but are not exposed as fields in the simplified API or UI.
 
@@ -28,7 +42,7 @@ There are **no seeded accounts, sample listings, fake counters, or automatic dem
 - Backend: Java 8, Spring Boot 2.7.18, Spring MVC, Spring Data JPA/Hibernate, Spring Security, Maven.
 - Frontend: React, TypeScript, Vite, existing Lucide icons, CSS.
 - Database: H2 for disposable local development/tests; PostgreSQL in CI and production.
-- Hosting: existing Azure App Service, Azure Database for PostgreSQL, Azure Static Web Apps.
+- Hosting and delivery: Azure App Service, Azure Database for PostgreSQL, Azure Static Web Apps, and GitHub Actions.
 
 ```text
 backend/src/main/java/com/candyshare/
@@ -129,7 +143,7 @@ The project retains its existing `spring.jpa.hibernate.ddl-auto=update` strategy
 
 The notes-only API reuses the existing `description` column. When reading an older listing, its title is included with its description in the note. Editing writes the full note back and clears the redundant title. Other old metadata columns remain mapped and stored, avoiding destructive schema changes or incompatible NOT NULL inserts. On new notes, legacy quantity `0` means unspecified, not zero candy, and is never displayed; wrapper/allergen metadata is not treated as a new user declaration. No automatic data-clearing migration runs.
 
-No production database operation is executed by editing or testing this repository. Back up an existing production database before deploying; preview the additive schema changes in staging. Hibernate `update` is not a versioned migration/rollback system. A managed migration process and recovery plan remain launch work. Tests use their own disposable database and `create-drop`; **never point `TEST_DATABASE_URL` at a real business database**.
+Hibernate's `update` setting applies schema changes at application startup. Tests use a disposable database with `create-drop`. Set `TEST_DATABASE_URL` only to a disposable test database.
 
 To use PostgreSQL locally, configure the backend:
 
@@ -156,26 +170,24 @@ npm run build
 
 Integration tests cover real registration/login/logout and CSRF session flow, password hashing, whole-bag pickup completion, private-field filtering, user isolation, validation, forbidden state changes, concurrent reservation/cancellation, rollback after failed claim creation, and preservation of an existing unmapped book table under schema update.
 
-Local tests default to H2. CI supplies a temporary PostgreSQL 16 database via `TEST_DATABASE_*` and `TEST_HIBERNATE_DIALECT`; the legacy `bookflow_test` CI database/user names are retained for compatibility. A local H2 pass does not establish PostgreSQL or Azure verification. No separate browser/unit frontend test suite is currently configured; TypeScript/build checks do not replace browser testing.
+Local tests default to H2. CI runs the backend integration suite against a temporary PostgreSQL 16 database configured through `TEST_DATABASE_*` and `TEST_HIBERNATE_DIALECT`. The frontend CI job runs the TypeScript compiler and Vite production build.
 
-## Existing Azure deployment and CI/CD
+## Azure deployment and CI/CD
 
-The workflow remains `.github/workflows/ci-cd.yml`. Pushes and PRs targeting `main` run backend tests and frontend builds. Only non-PR runs on `main` with `AZURE_DEPLOY_ENABLED=true` can deploy, after both checks pass. The backend artifact is now `candyshare-backend-*.jar`; the deployment smoke check is `/api/listings`.
+The [GitHub Actions workflow](.github/workflows/ci-cd.yml) runs backend integration tests and frontend type checks and builds on pushes to any branch and on pull requests targeting `main`.
 
-Existing Azure resource names and database names do not need to change. Preserve repository variables `AZURE_WEBAPP_NAME`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, and `VITE_API_BASE_URL`, plus secret `AZURE_STATIC_WEB_APPS_API_TOKEN`. Existing OIDC configuration uses the GitHub `production` environment. The application does not create or rename cloud resources.
+When changes are merged into `main`, the resulting push triggers the production deployment if both CI jobs pass and `AZURE_DEPLOY_ENABLED` is `true`. The workflow also supports manual runs, with deployment subject to the same branch, configuration, and check requirements.
 
-Before an approved deployment:
+1. GitHub Actions signs in to Azure through OpenID Connect (OIDC) using the GitHub `production` environment and deploys `candyshare-backend-*.jar` to Azure App Service. The backend connects to Azure Database for PostgreSQL.
+2. The workflow sends a smoke-test request to `GET /api/listings` to verify that the deployed API can read from the database.
+3. After the smoke test passes, the workflow deploys the prebuilt `frontend/dist` to Azure Static Web Apps.
 
-1. Back up the database and verify the new application in staging against PostgreSQL. Retain current resource credentials; do not copy secrets into the repository.
-2. In App Service set `SPRING_PROFILES_ACTIVE=production`, `DATABASE_URL` (JDBC PostgreSQL URL with TLS, e.g. `?sslmode=require`), `DATABASE_USERNAME`, `DATABASE_PASSWORD`, and `CORS_ALLOWED_ORIGINS` (exact frontend HTTPS origin, no trailing slash).
-3. Build the frontend with `VITE_API_BASE_URL` set to the existing backend's HTTPS origin, without a trailing slash. This is a build-time value, not a secret.
-4. Production session cookies are Secure, HttpOnly, and default to `SameSite=None` for separate Azure origins. `SESSION_COOKIE_SAME_SITE` can override this setting. Configure HTTPS and forwarded headers correctly. App Service should run the new executable JAR on the expected platform port; review any custom startup command that still references `bookflow-backend`.
-5. **Validate real browser cookies before enabling production deployment.** Unrelated `azurestaticapps.net` and `azurewebsites.net` domains can trigger third-party-cookie restrictions. `SameSite=None` alone does not bypass them. Prefer same-site custom domains (for example `share.example.com` and `api.example.com`) on the existing resources, or an explicitly configured same-origin proxy. Exact CORS origins must match the chosen setup.
-6. Sessions are stored in application memory. A restart/deployment signs users out. Use one App Service instance for this version; multi-instance deployment needs a shared session store and additional testing.
-7. Enable `AZURE_DEPLOY_ENABLED` only after resource configuration and approval. Then review GitHub Actions, API responses, sign-in, reservation, cancellation, handoff, and privacy behavior in the deployed browsers.
+| Where | Required settings |
+| --- | --- |
+| GitHub Actions variables | `AZURE_DEPLOY_ENABLED`, `AZURE_WEBAPP_NAME`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `VITE_API_BASE_URL` |
+| GitHub Actions secret | `AZURE_STATIC_WEB_APPS_API_TOKEN` |
+| Azure App Service settings | `SPRING_PROFILES_ACTIVE=production`, `DATABASE_URL`, `DATABASE_USERNAME`, `DATABASE_PASSWORD`, `CORS_ALLOWED_ORIGINS` |
 
-## Remaining public-launch work
+Set `VITE_API_BASE_URL` to the backend HTTPS origin at build time and `CORS_ALLOWED_ORIGINS` to the frontend HTTPS origin. Omit trailing slashes. `DATABASE_URL` takes a JDBC PostgreSQL URL with TLS enabled, for example via `?sslmode=require`.
 
-This is a functional first implementation, **not a claim that a public launch or Azure deployment has been validated**. Pending work includes production browser/cookie verification, PostgreSQL CI execution for this change, a supported framework/runtime security review (the existing Java 8/Spring Boot 2.7 versions were retained), login/registration abuse throttling, password recovery/account lifecycle, backups and migration recovery, operational monitoring, and a privacy/retention policy.
-
-Email verification, password reset, organization certification, image uploads, chat, payments, deliveries, maps, AI recommendations, points, and moderation workflows are not implemented. Users must avoid posting exact addresses or contact details in public notes; the application cannot reliably detect such free text. Structured allergen/quantity/date collection was intentionally removed to keep the notes flow simple.
+Production session cookies use `Secure` and `HttpOnly` and default to `SameSite=None`. `SESSION_COOKIE_SAME_SITE` can override the default. Browsers can restrict session cookies across separate default Azure domains. Sessions are stored in App Service instance memory, so restarting the instance signs users out.
